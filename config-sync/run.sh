@@ -1085,6 +1085,66 @@ prune_pre_sync_backups() {
     return 0
 }
 
+# Warn at startup when the pre-sync backups would be weaker than the
+# scheduled ones (v1.7.3). Pre-sync backups hold /config AND .storage,
+# so an operator who encrypts scheduled backups but leaves
+# pre_sync_backup_password empty is writing every integration
+# credential to disk in the clear on every sync, usually without
+# noticing: the per-sync encrypted=false field is easy to miss.
+#
+# Detection: GET /backups (already granted by hassio_role: backup) and
+# look for any backup outside PRE_SYNC_BACKUP_PREFIX that is protected,
+# either at the top level or on any location. Encrypted scheduled
+# backups + empty password = WARNING in the log plus a persistent
+# notification (gated by notify_on_failure, separate ID so a sync
+# recovery doesn't dismiss it). Password set = dismiss any stale
+# notification from an earlier start. Never blocks startup; a failed
+# list is logged at DEBUG and skipped.
+BACKUP_ENCRYPTION_NOTIFICATION_ID="config_sync_unencrypted_backups"
+
+check_pre_sync_backup_encryption() {
+    local body
+    if [ -n "${PRE_SYNC_BACKUP_PASSWORD}" ]; then
+        if [ "${NOTIFY_ON_FAILURE}" = "true" ]; then
+            body=$(jq -nc --arg id "${BACKUP_ENCRYPTION_NOTIFICATION_ID}" '{notification_id: $id}' 2>/dev/null)
+            [ -n "${body}" ] && supervisor_api POST "/core/api/services/persistent_notification/dismiss" "${body}" > /dev/null 2>&1
+        fi
+        return 0
+    fi
+
+    local list_json protected_count
+    if ! list_json=$(supervisor_api GET "/backups"); then
+        bashio::log.debug "check_pre_sync_backup_encryption: failed to list backups (HTTP $(cat "${SUPERVISOR_RESP_CODE_FILE}" 2>/dev/null || echo ???)) — skipping"
+        return 0
+    fi
+    protected_count=$(echo "${list_json}" | jq -r \
+        --arg prefix "${PRE_SYNC_BACKUP_PREFIX}" \
+        '(.data.backups // [])
+         | map(select((.name // "") | startswith($prefix) | not))
+         | map(select(.protected == true
+                      or ((.location_attributes // {}) | to_entries | any(.value.protected == true))))
+         | length' 2>/dev/null)
+
+    if [ "${protected_count:-0}" -gt 0 ]; then
+        bashio::log.warning "Scheduled HA backups are encrypted but pre_sync_backup_password is empty."
+        bashio::log.warning "  Every pre-sync backup (/config + .storage, all integration credentials) is written UNENCRYPTED."
+        bashio::log.warning "  Set pre_sync_backup_password to your HA backup encryption key and restart the add-on."
+        if [ "${NOTIFY_ON_FAILURE}" = "true" ]; then
+            body=$(jq -nc \
+                --arg id "${BACKUP_ENCRYPTION_NOTIFICATION_ID}" \
+                --arg title "Config Sync: pre-sync backups are unencrypted" \
+                --arg msg "Your scheduled Home Assistant backups are encrypted, but Config Sync's \`pre_sync_backup_password\` is empty, so every \`${PRE_SYNC_BACKUP_PREFIX}*\` backup (\`/config\` and \`.storage\`, including integration credentials) is stored unencrypted.
+
+Set \`pre_sync_backup_password\` to your HA backup encryption key (Settings → System → Backups → Backup settings) and restart the add-on. Existing unencrypted pre-sync backups are pruned as new ones are made, or delete them under Settings → System → Backups." \
+                '{notification_id: $id, title: $title, message: $msg}' 2>/dev/null)
+            if [ -n "${body}" ] && ! supervisor_api POST "/core/api/services/persistent_notification/create" "${body}" > /dev/null; then
+                bashio::log.warning "check_pre_sync_backup_encryption: HA notification API call failed (warning already logged above)"
+            fi
+        fi
+    fi
+    return 0
+}
+
 # Run health probes after reload_all to catch breakage that
 # check_config missed. Returns 0 if both probes pass, non-zero
 # otherwise.
@@ -1994,6 +2054,9 @@ do_import() {
 # ================================================================
 #  STARTUP
 # ================================================================
+
+# Backup-encryption parity check (v1.7.3). Warning only; never blocks.
+check_pre_sync_backup_encryption
 
 # One-time export on startup (seeds the repo if empty, or captures
 # any HA-side changes made while the add-on was stopped).

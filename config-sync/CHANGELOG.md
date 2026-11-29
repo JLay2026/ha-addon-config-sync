@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.7.3
+
+**Warn when pre-sync backups are weaker than scheduled ones.** Pre-sync
+backups hold `/config` and `.storage` (every integration credential), but
+`pre_sync_backup_password` defaults to empty, so an install whose
+scheduled backups are encrypted could keep writing unencrypted pre-sync
+backups indefinitely. The per-sync `encrypted=false` field was the only
+signal, and nobody reads it.
+
+- **New**: a startup check lists backups via the Supervisor
+  (`GET /backups`, already covered by `hassio_role: backup`). If any
+  backup outside `pre_sync_backup_name_prefix` is protected (top level or
+  any location) and `pre_sync_backup_password` is empty, the add-on logs a
+  WARNING and raises a persistent notification
+  (`config_sync_unencrypted_backups`, gated by `notify_on_failure`).
+- Setting the password and restarting the add-on dismisses the
+  notification. A sync recovery does not, since it uses a separate ID.
+- Warning only: the check never blocks startup or syncing, and a failed
+  backup list is logged at DEBUG and skipped.
+- No new options, permissions or API surface.
+
 ## 1.7.2
 
 Housekeeping release: two import correctness fixes found in the field,

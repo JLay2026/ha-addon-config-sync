@@ -245,8 +245,11 @@ integration credential HA has. The backup is named
 background so a large recorder database does not block the sync.
 
 Set `pre_sync_backup_password` to the same password as your scheduled
-backups so one restore flow covers both; the log and the per-sync event
-carry `encrypted=true|false`. Backups whose name starts with the
+backups (Home Assistant's backup encryption key, under Settings → System →
+Backups → Backup settings) so one restore flow covers both; the log and
+the per-sync event carry `encrypted=true|false`. From 1.7.3, if scheduled
+backups are encrypted and this option is empty, the add-on logs a warning
+at startup and raises a persistent notification until it is set. Backups whose name starts with the
 configured prefix are pruned at the end of each sync down to
 `pre_sync_backup_retention`; backups made under a different prefix are
 never touched.
@@ -441,6 +444,9 @@ add-on itself writes nothing outside `/config`, `/data` and the sensor.
 
 ## Upgrade notes
 
+- **1.7.3** — Startup warning and persistent notification when scheduled
+  backups are encrypted but `pre_sync_backup_password` is empty. No
+  config changes required.
 - **1.7.2** — `armv7` and `i386` builds dropped; the add-on builds on
   Alpine 3.24 for `amd64` and `aarch64` only. Renames are now propagated
   and rollbacks remove added files; if you cleaned up after renames by
