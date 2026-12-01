@@ -8,7 +8,7 @@ snapshot commits; the sync branch is never merged into it. Its
 `.gitignore` therefore stayed whatever it was when the branch was
 created, and a rule changed on the sync branch never applied to exports.
 Found on the first live 1.7.4 run: the re-include for an
-`export_only_paths` file (`.storage/*` + `!.storage/scheduler`) would
+`export_only_paths` file (`.storage/*` + `!.storage/scheduler.storage`) would
 never have reached the export branch, so the file would have been held
 back for good. The same drift hid an older `custom_components` rule.
 
@@ -46,7 +46,7 @@ one import.
 - The `hassio.addon_stdin` action is admin-only in Home Assistant.
 
 **Export-only paths.** State HA keeps outside YAML had no way into git:
-`sync_paths` is two-way, and importing `.storage/scheduler` over the file
+`sync_paths` is two-way, and importing `.storage/scheduler.storage` over the file
 the Scheduler component holds open is exactly what must not happen. In
 the field, every lighting schedule lived only in `.storage`, so a time
 change or an accidental rename left no history.

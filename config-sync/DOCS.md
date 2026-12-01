@@ -133,7 +133,7 @@ waiting up to `check_interval` or restarting the add-on.
 | `export_interval` | `3600` | Seconds between export checks (300–86400). |
 | `export_branch` | same as `branch` | Branch exports are committed and pushed to. |
 | `export_commit_message` | `export: HA config snapshot` | Commit message prefix. |
-| `export_only_paths` | `[]` | Individual files exported but never imported, such as `.storage/scheduler` (v1.7.4+). See [export_only_paths](#export_only_paths). |
+| `export_only_paths` | `[]` | Individual files exported but never imported, such as `.storage/scheduler.storage` (v1.7.4+). See [export_only_paths](#export_only_paths). |
 
 ### Permissions the add-on requests
 
@@ -202,7 +202,9 @@ exclude_paths:
 
 Some state worth keeping a history of is not YAML that HA reloads: the
 Scheduler component's schedules, for example, live in
-`.storage/scheduler`. Listing such a file in `sync_paths` would be wrong,
+`.storage/scheduler.storage` (an integration's store is named after its
+Store key, here `scheduler.storage`, so check the exact name under
+`.storage/` before listing it). Listing such a file in `sync_paths` would be wrong,
 because import would copy the repository's version over the file HA is
 holding open. `export_only_paths` takes the export half only: the file is
 copied to `export_branch` on every export, and import never writes it.
@@ -211,7 +213,7 @@ copied to `export_branch` on every export, and import never writes it.
 export_enabled: true
 export_branch: export/ha-live
 export_only_paths:
-  - .storage/scheduler
+  - .storage/scheduler.storage
 ```
 
 Rules, checked at startup (a rejected entry is logged at ERROR and
@@ -237,7 +239,7 @@ directory is ignored, so ignore the directory's contents instead:
 
 ```gitignore
 .storage/*
-!.storage/scheduler
+!.storage/scheduler.storage
 ```
 
 Edit `.gitignore` on the sync branch (`branch`, normally `main`): from
@@ -501,6 +503,7 @@ a backup.
 | Export: *no github_pat configured — cannot push* | Log | Add a PAT with Contents: read and write. The commit exists locally and is pushed on the next export. |
 | Export commits things you did not change | `git diff` on the export branch | `/config` and the repository disagree — usually a file edited in the UI or a formatting difference. The export is telling you the truth; reconcile it in the repository. |
 | `export_only_paths: '…' rejected — …` | Add-on log at startup | The entry is a directory, glob, credential store or `sync_paths` overlap. Fix the entry; the others still work. |
+| `export_only_paths` is set, `Export-only paths: …` is logged, but the file never appears on the export branch and nothing warns | Add-on log | The file does not exist under that name: a missing export-only file is skipped silently. List `.storage/` and use the exact name (integration stores often end in `.storage`, e.g. `scheduler.storage`). |
 | `Export: '…' is in export_only_paths but the repository's .gitignore excludes it` | Add-on log, once per start | Add the two printed lines to the repository's `.gitignore`. |
 | `On-demand: stdin is closed — commands disabled` | Add-on log at startup | The container was started without stdin (an install from before 1.7.4 that has not been rebuilt). Update or rebuild the add-on; timed cycles are unaffected. |
 | `hassio.addon_stdin` returns an error | HA log | The installed add-on predates 1.7.4 (no `stdin: true`). Update it. |
