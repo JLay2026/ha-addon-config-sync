@@ -174,6 +174,27 @@ while bashio::config.exists "exclude_paths[${_i}]"; do
     _i=$((_i + 1))
 done
 
+# Files exported to the repo but NEVER imported (v1.7.4). For state HA
+# keeps outside YAML that is worth a history — the motivating case is
+# `.storage/scheduler` (every Scheduler-component schedule), which a
+# two-way sync_paths entry would overwrite on import while HA holds it
+# open. Exact files only: no directories, no globs. Validated at
+# startup by validate_export_only_paths(); entries that name a
+# credential store, overlap sync_paths, or are malformed are dropped
+# with an ERROR. Export respects the repository's .gitignore (no
+# force-add), so a file under an ignored directory also needs an
+# un-ignore rule in the repo — two keys, both held by the operator.
+EXPORT_ONLY_PATHS=()
+_i=0
+while bashio::config.exists "export_only_paths[${_i}]"; do
+    EXPORT_ONLY_PATHS+=("$(bashio::config "export_only_paths[${_i}]")")
+    _i=$((_i + 1))
+done
+# Largest export-only file the add-on will commit. .storage files are
+# usually a few KB; a much larger one is almost certainly the wrong file
+# (core.restore_state, a recorder artefact) and would bloat history.
+EXPORT_ONLY_MAX_BYTES=1048576
+
 # Extra settle seconds added to POST_SYNC_SETTLE when we used /core/restart
 # instead of reload_all — HA needs longer to come back from a full restart.
 RESTART_EXTRA_SETTLE=25
@@ -306,6 +327,69 @@ path_allowed() {
         fi
     done
     return 1
+}
+
+# Returns 0 if $1 is one of the (validated) export_only_paths (v1.7.4).
+is_export_only() {
+    local file="$1" p
+    for p in "${EXPORT_ONLY_PATHS[@]}"; do
+        if [[ "${file}" == "${p}" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Validate export_only_paths once at startup (v1.7.4). Rebuilds
+# EXPORT_ONLY_PATHS with only the accepted entries; each rejected entry
+# is logged at ERROR with the reason. Never fatal: a bad entry is
+# dropped, the rest of the add-on runs. Must run after
+# build_sync_filter (the overlap check uses path_allowed).
+validate_export_only_paths() {
+    local accepted=() p base reason
+    for p in "${EXPORT_ONLY_PATHS[@]}"; do
+        reason=""
+        base="${p##*/}"
+        if [ -z "${p}" ]; then
+            reason="empty entry"
+        elif [[ "${p}" == */ ]]; then
+            reason="directories are not allowed — list individual files"
+        elif [[ "${p}" == /* ]]; then
+            reason="must be relative to /config (no leading /)"
+        elif [[ "${p}" == *[\*\?\[]* ]]; then
+            reason="globs are not allowed — list individual files"
+        elif [[ "/${p}/" == */../* ]] || [[ "/${p}/" == */./* ]]; then
+            reason="'.' and '..' path segments are not allowed"
+        elif path_allowed "${p}"; then
+            reason="already covered by sync_paths (synced both ways)"
+        else
+            # Credential stores and secrets: never exportable, whatever
+            # the operator lists. Matched on the file name so every
+            # location is covered.
+            case "${base}" in
+                secrets.yaml|secrets.yml|auth|auth_provider.*|onboarding|http|http.*|hassio|cloud|core.config_entries|application_credentials|*token*|*secret*|*credential*|*password*|*.key|*.pem)
+                    reason="credential or secret store — never exported"
+                    ;;
+            esac
+            case "${p}" in
+                .cloud/*|.ssh/*)
+                    reason="credential or secret store — never exported"
+                    ;;
+            esac
+        fi
+        if [ -n "${reason}" ]; then
+            bashio::log.error "export_only_paths: '${p}' rejected — ${reason}"
+        else
+            accepted+=("${p}")
+        fi
+    done
+    EXPORT_ONLY_PATHS=("${accepted[@]}")
+    if [ "${#EXPORT_ONLY_PATHS[@]}" -gt 0 ]; then
+        bashio::log.info "Export-only paths: ${EXPORT_ONLY_PATHS[*]}"
+        if [ "${EXPORT_ENABLED}" != "true" ]; then
+            bashio::log.warning "export_only_paths is set but export_enabled is false — nothing will be exported"
+        fi
+    fi
 }
 
 # ────────────────────────────────────────────────────────────────────
@@ -1493,6 +1577,9 @@ bashio::log.info "Sync paths: ${SYNC_PATHS[*]}"
 if [ "${#EXCLUDE_PATHS[@]}" -gt 0 ]; then
     bashio::log.info "Exclude paths: ${EXCLUDE_PATHS[*]}"
 fi
+# v1.7.4: drop malformed / overlapping / credential entries before any
+# export runs.
+validate_export_only_paths
 
 # Audit configuration.yaml against the freshly-built sync_paths
 # allowlist. Catches the 2026-05-25 incident class at add-on startup
@@ -1556,7 +1643,62 @@ stage_config_to_repo() {
         fi
     done
 
+    # v1.7.4: export-only files (validated at startup). Copied like an
+    # exact-file sync_paths entry, with two extra guards: never follow a
+    # symlink, and skip anything over EXPORT_ONLY_MAX_BYTES. A file that
+    # has disappeared from /config is left alone in the repo (export
+    # never propagates deletions, same as sync_paths).
+    local p src size
+    for p in "${EXPORT_ONLY_PATHS[@]}"; do
+        src="${CONFIG_DIR}/${p}"
+        if [ -L "${src}" ]; then
+            bashio::log.warning "Export: '${p}' is a symlink — not exported"
+            continue
+        fi
+        [ -f "${src}" ] || continue
+        size=$(wc -c < "${src}" | tr -d ' ')
+        if [ "${size}" -gt "${EXPORT_ONLY_MAX_BYTES}" ]; then
+            bashio::log.warning "Export: '${p}' is ${size} bytes (limit ${EXPORT_ONLY_MAX_BYTES}) — not exported"
+            continue
+        fi
+        if ! cmp -s "${src}" "${REPO_DIR}/${p}" 2>/dev/null; then
+            mkdir -p "${REPO_DIR}/$(dirname "${p}")"
+            cp -p "${src}" "${REPO_DIR}/${p}"
+            changed=1
+        fi
+    done
+
     return ${changed}
+}
+
+# Export-only paths already reported as git-ignored this run (v1.7.4),
+# so the warning appears once per add-on start, not every export.
+EXPORT_ONLY_IGNORED_WARNED=" "
+
+# Warn (once per run) about export-only files the repository's
+# .gitignore keeps out of the commit, with the fix (v1.7.4). The add-on
+# never force-adds: .gitignore stays the repo owner's second key.
+warn_ignored_export_only_paths() {
+    local p dir
+    for p in "${EXPORT_ONLY_PATHS[@]}"; do
+        [ -f "${REPO_DIR}/${p}" ] || continue
+        if git -C "${REPO_DIR}" check-ignore -q -- "${p}" 2>/dev/null; then
+            if [[ "${EXPORT_ONLY_IGNORED_WARNED}" == *" ${p} "* ]]; then
+                continue
+            fi
+            EXPORT_ONLY_IGNORED_WARNED="${EXPORT_ONLY_IGNORED_WARNED}${p} "
+            dir="${p%/*}"
+            bashio::log.warning "Export: '${p}' is in export_only_paths but the repository's .gitignore excludes it — not committed."
+            if [ "${dir}" != "${p}" ]; then
+                bashio::log.warning "  To allow it, ignore the directory's contents rather than the directory, then re-include the file:"
+                bashio::log.warning "    ${dir}/*"
+                bashio::log.warning "    !${p}"
+                bashio::log.warning "  (git cannot re-include a file whose parent directory is ignored, so '${dir}/' must become '${dir}/*'.)"
+            else
+                bashio::log.warning "  To allow it, add '!${p}' to .gitignore after the rule that ignores it."
+            fi
+        fi
+    done
 }
 
 # Switch back to the sync branch after an export operation, logging a
@@ -1631,6 +1773,7 @@ do_export() {
     # be committing). The return code semantics are still preserved
     # by the Sprint 2 race fix for future callers.
     stage_config_to_repo || true
+    warn_ignored_export_only_paths
 
     # Check for actual changes
     git add -A
@@ -1738,10 +1881,16 @@ do_import() {
     # restore loop alone would leave it behind after a failed validation).
     CHANGED_OPS=""
     ADDED_FILES=""
+    # v1.7.4: export-only files reach the import branch when the export
+    # branch is merged. They are never copied into /config; listed
+    # separately so they are not mistaken for a sync_paths gap.
+    EXPORT_ONLY_SEEN=""
 
     while IFS= read -r f; do
         [ -z "${f}" ] && continue
-        if path_allowed "${f}"; then
+        if is_export_only "${f}"; then
+            EXPORT_ONLY_SEEN="${EXPORT_ONLY_SEEN}${EXPORT_ONLY_SEEN:+, }${f}"
+        elif path_allowed "${f}"; then
             CHANGED="${CHANGED}${CHANGED:+$'\n'}${f}"
             if [ -f "${REPO_DIR}/${f}" ]; then
                 if [ -f "${CONFIG_DIR}/${f}" ]; then
@@ -1760,6 +1909,9 @@ do_import() {
 
     if [ -n "${SKIPPED}" ]; then
         bashio::log.info "Import: skipped (not in sync_paths): ${SKIPPED}"
+    fi
+    if [ -n "${EXPORT_ONLY_SEEN}" ]; then
+        bashio::log.info "Import: not imported (export-only): ${EXPORT_ONLY_SEEN}"
     fi
 
     if [ -z "${CHANGED}" ]; then

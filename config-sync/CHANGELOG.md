@@ -22,6 +22,29 @@ one import.
   plain timer, so the loop can never spin.
 - The `hassio.addon_stdin` action is admin-only in Home Assistant.
 
+**Export-only paths.** State HA keeps outside YAML had no way into git:
+`sync_paths` is two-way, and importing `.storage/scheduler` over the file
+the Scheduler component holds open is exactly what must not happen. In
+the field, every lighting schedule lived only in `.storage`, so a time
+change or an accidental rename left no history.
+
+- **New**: `export_only_paths` (default `[]`). Listed files are copied to
+  `export_branch` on every export and never written by import; the import
+  log lists them as `not imported (export-only)` when the export branch
+  is merged back.
+- Startup validation drops, with an ERROR naming the reason: directories,
+  globs, absolute paths, `.`/`..` segments, `sync_paths` overlaps, and
+  credential or secret stores (`secrets.yaml`, `.storage/auth*`,
+  `.storage/core.config_entries`, `.storage/http*`, `.cloud/`, names
+  containing `token`/`secret`/`credential`/`password`, `*.key`/`*.pem`,
+  and similar).
+- Export skips symlinks and files over 1 MiB, and never propagates
+  deletions (same as `sync_paths`).
+- **The repository's `.gitignore` stays authoritative**: no force-add.
+  A file under an ignored directory is held back and the add-on logs,
+  once per start, the two `.gitignore` lines that re-include it
+  (`dir/*` + `!dir/file`).
+
 ## 1.7.3
 
 **Warn when pre-sync backups are weaker than scheduled ones.** Pre-sync
