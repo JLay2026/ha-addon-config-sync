@@ -3,11 +3,15 @@
 # Source the bashio library (HA add-on option parsing + logging)
 source /usr/lib/bashio/bashio.sh
 # ---------------------------------------------------------------
-# Config Sync (GitOps) — HA Supervisor Add-on  v1.7.0
+# Config Sync (GitOps) — HA Supervisor Add-on  v1.7.4
 #
 # Bidirectional sync:
 #   IMPORT — pull config from GitHub → backup HA → validate → reload → verify
 #   EXPORT — detect HA-side changes → commit + push to GitHub
+#
+# Cycles run on a timer (check_interval / export_interval) and, since
+# v1.7.4, on demand via stdin (hassio.addon_stdin): `import` runs an
+# import cycle now, `export` runs an export cycle now.
 #
 # All configuration is read from the HA add-on options GUI
 # via bashio.  The Supervisor token is auto-injected by HA.
@@ -2069,6 +2073,109 @@ fi
 bashio::log.info "Starting main loop — import every ${INTERVAL}s"
 
 # ================================================================
+#  ON-DEMAND COMMANDS (stdin, v1.7.4)
+# ================================================================
+# config.yaml sets `stdin: true`, so the Supervisor keeps the
+# container's stdin open and `hassio.addon_stdin` (POST
+# /addons/<slug>/stdin) writes one line per call — the Supervisor
+# appends the newline itself. Home Assistant JSON-encodes the service's
+# `input`, so `input: import` arrives as `"import"` (quotes included).
+#
+# Accepted commands (case-insensitive, nothing else, no arguments):
+#   import | sync — run an import cycle now instead of waiting for the
+#                   next check_interval tick (merge → live in seconds,
+#                   without restarting the add-on)
+#   export        — run an export cycle now (needs export_enabled)
+# Anything else is logged (truncated, printable characters only) and
+# ignored. The service is admin-only in HA, and a command can only pick
+# one of the two cycles the timer already runs — no paths, refs or
+# options pass through stdin.
+#
+# The wait doubles as the loop's sleep: read -t returns on a line
+# (command) or on the deadline (timer tick). If stdin is not open — an
+# install that predates `stdin: true`, or a closed pipe — read sees EOF
+# at once; we flip STDIN_OPEN off and fall back to plain sleep so the
+# loop cannot spin.
+
+STDIN_OPEN="true"
+
+# Echo the command word for one stdin line, or nothing if the line is
+# empty. Accepts a bare word, a JSON string ("import") or a JSON object
+# with a `command` key ({"command": "import"}).
+parse_stdin_command() {
+    local raw="$1" cmd=""
+    # Strip CR and surrounding whitespace.
+    raw="${raw//$'\r'/}"
+    raw="${raw#"${raw%%[![:space:]]*}"}"
+    raw="${raw%"${raw##*[![:space:]]}"}"
+    [ -z "${raw}" ] && return 0
+    case "${raw}" in
+        \{*)
+            cmd=$(printf '%s' "${raw}" | jq -r '.command // empty' 2>/dev/null || true)
+            ;;
+        \"*)
+            cmd=$(printf '%s' "${raw}" | jq -r 'if type == "string" then . else empty end' 2>/dev/null || true)
+            ;;
+        *)
+            cmd="${raw}"
+            ;;
+    esac
+    printf '%s' "${cmd}" | tr '[:upper:]' '[:lower:]'
+}
+
+# Wait up to INTERVAL seconds for the next cycle. Sets WAKE_REASON to
+# "timer" (deadline reached) or "stdin" (an import was requested).
+# An `export` command runs inline and the wait resumes for the time
+# left, so the timer cadence is unchanged.
+wait_for_next_cycle() {
+    local deadline=$(( SECONDS + INTERVAL ))
+    local remaining line cmd rc shown
+    WAKE_REASON="timer"
+    while true; do
+        remaining=$(( deadline - SECONDS ))
+        if [ "${remaining}" -le 0 ]; then
+            return 0
+        fi
+        if [ "${STDIN_OPEN}" != "true" ]; then
+            sleep "${remaining}"
+            return 0
+        fi
+        if IFS= read -r -t "${remaining}" line; then
+            cmd=$(parse_stdin_command "${line}")
+            case "${cmd}" in
+                "")
+                    ;;
+                import|sync)
+                    bashio::log.info "On-demand: import requested via stdin"
+                    WAKE_REASON="stdin"
+                    return 0
+                    ;;
+                export)
+                    if [ "${EXPORT_ENABLED}" = "true" ]; then
+                        bashio::log.info "On-demand: export requested via stdin"
+                        do_export "manual" || true
+                    else
+                        bashio::log.warning "On-demand: export requested but export_enabled is false — ignored"
+                    fi
+                    ;;
+                *)
+                    shown=$(printf '%s' "${line}" | tr -cd '[:print:]' | head -c 40)
+                    bashio::log.warning "On-demand: unknown stdin command '${shown}' — accepted: import, export"
+                    ;;
+            esac
+        else
+            rc=$?
+            if [ "${rc}" -gt 128 ]; then
+                # Timed out: the deadline is reached on the next pass.
+                continue
+            fi
+            STDIN_OPEN="false"
+            bashio::log.info "On-demand: stdin is closed — commands disabled, timer only"
+        fi
+    done
+}
+
+# ================================================================
 #  MAIN LOOP
 # ================================================================
 
@@ -2077,16 +2184,21 @@ EXPORT_CYCLES=$(( EXPORT_INTERVAL / INTERVAL ))  # how many import cycles per ex
 if [ "${EXPORT_CYCLES}" -lt 1 ]; then
     EXPORT_CYCLES=1
 fi
+WAKE_REASON="timer"
 
 while true; do
-    # ── Import (every cycle) ─────────────────────────────────────
+    # ── Import (every cycle, timed or requested) ──────────────────
     do_import || true
 
-    # ── Export (every EXPORT_CYCLES import cycles) ───────────
-    IMPORT_COUNTER=$(( IMPORT_COUNTER + 1 ))
-    if [ "${EXPORT_ENABLED}" = "true" ] && [ $(( IMPORT_COUNTER % EXPORT_CYCLES )) -eq 0 ]; then
-        do_export "auto" || true
+    # ── Export (every EXPORT_CYCLES timed cycles) ─────────────────
+    # On-demand imports do not advance the export counter, so a burst
+    # of `import` commands does not pull the next export forward.
+    if [ "${WAKE_REASON}" = "timer" ]; then
+        IMPORT_COUNTER=$(( IMPORT_COUNTER + 1 ))
+        if [ "${EXPORT_ENABLED}" = "true" ] && [ $(( IMPORT_COUNTER % EXPORT_CYCLES )) -eq 0 ]; then
+            do_export "auto" || true
+        fi
     fi
 
-    sleep "${INTERVAL}"
+    wait_for_next_cycle
 done

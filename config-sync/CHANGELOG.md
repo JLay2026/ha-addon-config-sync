@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.7.4
+
+**Run a cycle on demand instead of restarting the add-on.** Imports ran
+only on the `check_interval` timer (300 s by default), so the usual way to
+make a merge land at once was to restart the add-on, which re-runs startup
+(host check, clone checks, initial export, backup-encryption check) for
+one import.
+
+- **New**: `stdin: true`. `hassio.addon_stdin` with `input: import` (or
+  `sync`) runs an import cycle now; `input: export` runs an export cycle
+  now (needs `export_enabled`). The main loop's `sleep` became a timed
+  read on stdin, so a command is picked up immediately and the timer
+  cadence is unchanged: an inline export resumes the wait for the time
+  left, and on-demand imports do not advance the export counter.
+- Accepts a bare word, the JSON string Home Assistant sends (`"import"`),
+  or `{"command": "import"}`; case-insensitive. Anything else is logged
+  (truncated, printable characters only) and ignored. No arguments, paths
+  or refs pass through stdin.
+- If stdin is closed (EOF), the add-on logs it once and falls back to the
+  plain timer, so the loop can never spin.
+- The `hassio.addon_stdin` action is admin-only in Home Assistant.
+
 ## 1.7.3
 
 **Warn when pre-sync backups are weaker than scheduled ones.** Pre-sync

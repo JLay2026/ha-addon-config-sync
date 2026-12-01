@@ -9,7 +9,7 @@ Optionally it exports UI-made changes back to the repository.
 No SSH, no Samba, no long-lived HA tokens: the add-on talks to Home
 Assistant only through the Supervisor API, and to GitHub only over HTTPS.
 
-- **Current version:** 1.7.2 — see [CHANGELOG](config-sync/CHANGELOG.md)
+- **Current version:** 1.7.4 — see [CHANGELOG](config-sync/CHANGELOG.md)
 - **Platforms:** `amd64`, `aarch64` (Home Assistant OS or Supervised)
 - **Full documentation:** [config-sync/DOCS.md](config-sync/DOCS.md)
 
@@ -89,6 +89,9 @@ sequenceDiagram
    repo; later cycles import only what changed.
 5. Optional: put `sensor.config_sync_status` on a dashboard and wire an
    automation to its `failed` state (examples in DOCS).
+6. Optional: to import right after a merge instead of at the next
+   `check_interval`, send `import` with the `hassio.addon_stdin` action
+   ([on-demand cycles](config-sync/DOCS.md#on-demand-cycles-stdin)).
 
 ## Safety model
 
