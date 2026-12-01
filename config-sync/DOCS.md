@@ -133,6 +133,7 @@ waiting up to `check_interval` or restarting the add-on.
 | `export_interval` | `3600` | Seconds between export checks (300–86400). |
 | `export_branch` | same as `branch` | Branch exports are committed and pushed to. |
 | `export_commit_message` | `export: HA config snapshot` | Commit message prefix. |
+| `export_only_paths` | `[]` | Individual files exported but never imported, such as `.storage/scheduler` (v1.7.4+). See [export_only_paths](#export_only_paths). |
 
 ### Permissions the add-on requests
 
@@ -196,6 +197,52 @@ exclude_paths:
   - esphome/.esphome/
   - esphome/trash/
 ```
+
+### export_only_paths
+
+Some state worth keeping a history of is not YAML that HA reloads: the
+Scheduler component's schedules, for example, live in
+`.storage/scheduler`. Listing such a file in `sync_paths` would be wrong,
+because import would copy the repository's version over the file HA is
+holding open. `export_only_paths` takes the export half only: the file is
+copied to `export_branch` on every export, and import never writes it.
+
+```yaml
+export_enabled: true
+export_branch: export/ha-live
+export_only_paths:
+  - .storage/scheduler
+```
+
+Rules, checked at startup (a rejected entry is logged at ERROR and
+dropped; the rest of the add-on runs):
+
+- exact files only — no directories (trailing `/`), globs, leading `/`,
+  or `.` / `..` segments;
+- not already covered by `sync_paths` (that would sync both ways);
+- never a credential or secret store: `secrets.yaml`, `.storage/auth`,
+  `.storage/auth_provider.*`, `.storage/core.config_entries`,
+  `.storage/onboarding`, `.storage/http*`, `.storage/hassio`,
+  `.storage/cloud`, `.storage/application_credentials`, anything under
+  `.cloud/` or `.ssh/`, and any file whose name contains `token`,
+  `secret`, `credential` or `password`, or ends in `.key` / `.pem`.
+
+At export time a symlink is skipped, and so is any file over 1 MiB.
+Deletions are not propagated, matching `sync_paths`.
+
+**The repository's `.gitignore` still applies.** The add-on never
+force-adds, so a file under an ignored directory needs a re-include rule
+in the repository as well. Git cannot re-include a file whose parent
+directory is ignored, so ignore the directory's contents instead:
+
+```gitignore
+.storage/*
+!.storage/scheduler
+```
+
+Until that rule is in place the add-on logs, once per start, which file
+is held back and the two lines to add. When the export branch is merged,
+the import log lists these files as `not imported (export-only)`.
 
 ## Reload strategy
 
@@ -450,6 +497,8 @@ a backup.
 | Dashboard/theme change synced but not visible | — | Hard-refresh the browser; for a new dashboard under `lovelace.dashboards` make sure `restart_on_lovelace_change` is on or restart HA. |
 | Export: *no github_pat configured — cannot push* | Log | Add a PAT with Contents: read and write. The commit exists locally and is pushed on the next export. |
 | Export commits things you did not change | `git diff` on the export branch | `/config` and the repository disagree — usually a file edited in the UI or a formatting difference. The export is telling you the truth; reconcile it in the repository. |
+| `export_only_paths: '…' rejected — …` | Add-on log at startup | The entry is a directory, glob, credential store or `sync_paths` overlap. Fix the entry; the others still work. |
+| `Export: '…' is in export_only_paths but the repository's .gitignore excludes it` | Add-on log, once per start | Add the two printed lines to the repository's `.gitignore`. |
 | `On-demand: stdin is closed — commands disabled` | Add-on log at startup | The container was started without stdin (an install from before 1.7.4 that has not been rebuilt). Update or rebuild the add-on; timed cycles are unaffected. |
 | `hassio.addon_stdin` returns an error | HA log | The installed add-on predates 1.7.4 (no `stdin: true`). Update it. |
 | Same commit retried every cycle | `last_error` | Any failure resets the clone to the previous commit on purpose. The retry stops as soon as the cause is fixed or a newer commit lands. |
@@ -479,7 +528,8 @@ add-on itself writes nothing outside `/config`, `/data` and the sensor.
 
 - **1.7.4** — The add-on accepts `import` / `export` on stdin
   (`hassio.addon_stdin`). The update rebuilds the container with stdin
-  open; no config changes required.
+  open. New `export_only_paths` (default empty). No config changes
+  required.
 - **1.7.3** — Startup warning and persistent notification when scheduled
   backups are encrypted but `pre_sync_backup_password` is empty. No
   config changes required.

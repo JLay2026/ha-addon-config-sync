@@ -84,6 +84,11 @@ options:
   # Exclusions always win, in both directions. Lets you track
   # `esphome/` without ever committing `esphome/secrets.yaml`.
   exclude_paths: []
+  # v1.7.4: individual files exported to the export branch but NEVER
+  # imported (e.g. .storage/scheduler). Exact files only; credential
+  # stores and sync_paths overlaps are rejected at startup. Respects the
+  # repo's .gitignore — see DOCS.md "export_only_paths".
+  export_only_paths: []
 schema:
   github_repo: "url"
   branch: "str"
@@ -111,4 +116,6 @@ schema:
     - "str"
   block_symlinks: "bool"
   exclude_paths:
+    - "str"
+  export_only_paths:
     - "str"

@@ -97,7 +97,7 @@ sequenceDiagram
 
 | Layer | What it does |
 |---|---|
-| Allowlist | Only `sync_paths` minus `exclude_paths` ever move; `configuration.yaml` `!include_dir_*` targets outside the allowlist abort the sync |
+| Allowlist | Only `sync_paths` minus `exclude_paths` ever move; `configuration.yaml` `!include_dir_*` targets outside the allowlist abort the sync; `export_only_paths` files (never credential stores) flow HA → repo only |
 | Repo trust | `github_repo` host must be in `allowed_repo_hosts`; tracked symlinks abort the sync |
 | Pre-sync backup | Partial HA backup of `/config` + `.storage` before any file is touched, optionally encrypted, pruned to a retention count |
 | Validation | HA's `check_config` must pass before any reload |
