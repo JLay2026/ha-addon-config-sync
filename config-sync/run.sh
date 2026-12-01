@@ -3,7 +3,7 @@
 # Source the bashio library (HA add-on option parsing + logging)
 source /usr/lib/bashio/bashio.sh
 # ---------------------------------------------------------------
-# Config Sync (GitOps) — HA Supervisor Add-on  v1.7.5
+# Config Sync (GitOps) — HA Supervisor Add-on  v1.7.6
 #
 # Bidirectional sync:
 #   IMPORT — pull config from GitHub → backup HA → validate → reload → verify
@@ -1655,7 +1655,17 @@ stage_config_to_repo() {
             bashio::log.warning "Export: '${p}' is a symlink — not exported"
             continue
         fi
-        [ -f "${src}" ] || continue
+        if [ ! -f "${src}" ]; then
+            # v1.7.6: say so (once per run) instead of skipping silently —
+            # a wrong name (e.g. `.storage/scheduler` for the Scheduler
+            # store `.storage/scheduler.storage`) otherwise looks exactly
+            # like "no changes".
+            if [[ "${EXPORT_ONLY_MISSING_WARNED}" != *" ${p} "* ]]; then
+                EXPORT_ONLY_MISSING_WARNED="${EXPORT_ONLY_MISSING_WARNED}${p} "
+                bashio::log.warning "Export: '${p}' is in export_only_paths but does not exist in /config — check the exact file name (integration stores often end in .storage)"
+            fi
+            continue
+        fi
         size=$(wc -c < "${src}" | tr -d ' ')
         if [ "${size}" -gt "${EXPORT_ONLY_MAX_BYTES}" ]; then
             bashio::log.warning "Export: '${p}' is ${size} bytes (limit ${EXPORT_ONLY_MAX_BYTES}) — not exported"
@@ -1674,6 +1684,9 @@ stage_config_to_repo() {
 # Export-only paths already reported as git-ignored this run (v1.7.4),
 # so the warning appears once per add-on start, not every export.
 EXPORT_ONLY_IGNORED_WARNED=" "
+# Export-only paths already reported as missing from /config this run
+# (v1.7.6).
+EXPORT_ONLY_MISSING_WARNED=" "
 
 # Warn (once per run) about export-only files the repository's
 # .gitignore keeps out of the commit, with the fix (v1.7.4). The add-on
@@ -1725,18 +1738,32 @@ sync_gitignore_from_sync_branch() {
     if [ "${EXPORT_BRANCH}" = "${BRANCH}" ]; then
         return 0
     fi
-    if ! git cat-file -e "${BRANCH}:.gitignore" 2>/dev/null; then
+    # v1.7.6: take it from the freshly fetched remote sync branch, not the
+    # local one. The startup export runs before the first import, so the
+    # local sync branch can be a merge behind — a just-merged .gitignore
+    # change was then missed and the "excluded by .gitignore" warning
+    # fired for a rule that was already on the remote. .gitignore is
+    # never deployed to HA, so the newest copy is always safe to use.
+    # Best effort: on a failed fetch, the last fetched or local copy.
+    local src="origin/${BRANCH}" fetch_err
+    if ! fetch_err=$(git fetch origin "${BRANCH}" 2>&1); then
+        bashio::log.debug "Export: fetch of ${BRANCH} for .gitignore failed: $(sanitize_output "${fetch_err}")"
+    fi
+    if ! git rev-parse --verify --quiet "${src}" >/dev/null; then
+        src="${BRANCH}"
+    fi
+    if ! git cat-file -e "${src}:.gitignore" 2>/dev/null; then
         return 0
     fi
-    if git diff --quiet "${BRANCH}" -- .gitignore 2>/dev/null; then
+    if git diff --quiet "${src}" -- .gitignore 2>/dev/null; then
         return 0
     fi
     local co_err
-    if ! co_err=$(git checkout "${BRANCH}" -- .gitignore 2>&1); then
-        bashio::log.warning "Export: could not take .gitignore from ${BRANCH}: $(sanitize_output "${co_err}") — exporting with ${EXPORT_BRANCH}'s rules"
+    if ! co_err=$(git checkout "${src}" -- .gitignore 2>&1); then
+        bashio::log.warning "Export: could not take .gitignore from ${src}: $(sanitize_output "${co_err}") — exporting with ${EXPORT_BRANCH}'s rules"
         return 0
     fi
-    bashio::log.info "Export: .gitignore updated from ${BRANCH} (the export branch had drifted)"
+    bashio::log.info "Export: .gitignore updated from ${src} (the export branch had drifted)"
 }
 
 checkout_back_to_sync_branch() {
@@ -1829,7 +1856,7 @@ do_export() {
     local ts
     ts=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
     local files_changed files_count files_csv
-    files_changed=$(git diff --cached --name-only | tr '\n' ' ')
+    files_changed=$(git diff --cached --name-only | tr '\n' ' ' | sed 's/ $//')
     files_count=$(git diff --cached --name-only | wc -l | tr -d ' ')
     files_csv=$(git diff --cached --name-only | tr '\n' ',' | sed 's/,$//')
     export_log INFO "event=files_staged count=${files_count} paths=${files_csv}"

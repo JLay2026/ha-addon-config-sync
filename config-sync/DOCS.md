@@ -244,7 +244,10 @@ directory is ignored, so ignore the directory's contents instead:
 
 Edit `.gitignore` on the sync branch (`branch`, normally `main`): from
 1.7.5 every export copies the sync branch's `.gitignore` onto the export
-branch first, so the export branch never runs on stale rules. Until the
+branch first, so the export branch never runs on stale rules. From 1.7.6
+the copy is taken from the freshly fetched remote branch, so a rule
+merged a moment ago applies even to the export that runs at startup,
+before the first import. Until the
 rule is in place the add-on logs, once per start, which file is held
 back and the two lines to add. When the export branch is merged,
 the import log lists these files as `not imported (export-only)`.
@@ -503,7 +506,7 @@ a backup.
 | Export: *no github_pat configured — cannot push* | Log | Add a PAT with Contents: read and write. The commit exists locally and is pushed on the next export. |
 | Export commits things you did not change | `git diff` on the export branch | `/config` and the repository disagree — usually a file edited in the UI or a formatting difference. The export is telling you the truth; reconcile it in the repository. |
 | `export_only_paths: '…' rejected — …` | Add-on log at startup | The entry is a directory, glob, credential store or `sync_paths` overlap. Fix the entry; the others still work. |
-| `export_only_paths` is set, `Export-only paths: …` is logged, but the file never appears on the export branch and nothing warns | Add-on log | The file does not exist under that name: a missing export-only file is skipped silently. List `.storage/` and use the exact name (integration stores often end in `.storage`, e.g. `scheduler.storage`). |
+| `Export: '…' is in export_only_paths but does not exist in /config` | Add-on log, once per start | The file does not exist under that name (before 1.7.6 it was skipped silently). List `.storage/` and use the exact name (integration stores often end in `.storage`, e.g. `scheduler.storage`). |
 | `Export: '…' is in export_only_paths but the repository's .gitignore excludes it` | Add-on log, once per start | Add the two printed lines to the repository's `.gitignore`. |
 | `On-demand: stdin is closed — commands disabled` | Add-on log at startup | The container was started without stdin (an install from before 1.7.4 that has not been rebuilt). Update or rebuild the add-on; timed cycles are unaffected. |
 | `hassio.addon_stdin` returns an error | HA log | The installed add-on predates 1.7.4 (no `stdin: true`). Update it. |
@@ -532,6 +535,7 @@ add-on itself writes nothing outside `/config`, `/data` and the sensor.
 
 ## Upgrade notes
 
+- **1.7.6** — Warnings only and a log-format fix; no config changes.
 - **1.7.5** — Exports take `.gitignore` from the sync branch. The first
   export after updating may include a `.gitignore` change on the export
   branch; it matches the sync branch. No config changes.
