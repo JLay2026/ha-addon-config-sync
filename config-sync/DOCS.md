@@ -78,6 +78,31 @@ import branch by themselves — review them as a pull request. This is the
 recommended bidirectional setup: the live `/config` is captured, but the
 import branch only moves through review.
 
+### On-demand cycles (stdin)
+
+From 1.7.4 the add-on also accepts commands on stdin, so a cycle can run
+now instead of at the next tick. Send them with the `hassio.addon_stdin`
+action (admin only):
+
+```yaml
+action: hassio.addon_stdin
+data:
+  addon: <repository hash>_config-sync
+  input: import
+```
+
+| Command | Effect |
+|---|---|
+| `import` (or `sync`) | Run an import cycle now: fetch, and if the branch moved, the full backup → validate → reload → verify sequence. |
+| `export` | Run an export cycle now. Ignored with a warning unless `export_enabled` is on. |
+
+Commands are case-insensitive and take no arguments; anything else is
+logged and ignored. On-demand runs do not change the schedule: the next
+timed import still follows `check_interval`, and on-demand imports do not
+count toward the export cadence. The typical use is an automation or
+agent that fires `import` right after a pull request merges, instead of
+waiting up to `check_interval` or restarting the add-on.
+
 ## Configuration
 
 ### Import options
@@ -116,9 +141,12 @@ import branch only moves through review.
 | `homeassistant_api: true` | `check_config`, `reload_all`, `frontend.reload_themes`, `homeassistant.restart`, verification probes, persistent notifications, `sensor.config_sync_status` |
 | `hassio_api: true` + `hassio_role: backup` | Create, list and delete backups (the least-privilege role that covers the backups API) |
 | `map: config:rw` | Read and write `/config` directly |
+| `stdin: true` | Receive `import` / `export` commands from `hassio.addon_stdin` (v1.7.4+) |
 
 No ports are opened. The add-on makes outbound HTTPS to the repository
-host and HTTP to the Supervisor; nothing inbound.
+host and HTTP to the Supervisor; nothing inbound. Stdin is written only
+by the Supervisor, on an admin's `hassio.addon_stdin` call, and accepts
+two fixed words.
 
 ## Paths
 
@@ -422,6 +450,8 @@ a backup.
 | Dashboard/theme change synced but not visible | — | Hard-refresh the browser; for a new dashboard under `lovelace.dashboards` make sure `restart_on_lovelace_change` is on or restart HA. |
 | Export: *no github_pat configured — cannot push* | Log | Add a PAT with Contents: read and write. The commit exists locally and is pushed on the next export. |
 | Export commits things you did not change | `git diff` on the export branch | `/config` and the repository disagree — usually a file edited in the UI or a formatting difference. The export is telling you the truth; reconcile it in the repository. |
+| `On-demand: stdin is closed — commands disabled` | Add-on log at startup | The container was started without stdin (an install from before 1.7.4 that has not been rebuilt). Update or rebuild the add-on; timed cycles are unaffected. |
+| `hassio.addon_stdin` returns an error | HA log | The installed add-on predates 1.7.4 (no `stdin: true`). Update it. |
 | Same commit retried every cycle | `last_error` | Any failure resets the clone to the previous commit on purpose. The retry stops as soon as the cause is fixed or a newer commit lands. |
 
 ## API and agent integration
@@ -437,13 +467,19 @@ any agent or automation platform with a Supervisor token can:
 - read the add-on info including `version` and `update_available` —
   `GET /addons/<slug>/info`;
 - update the add-on — `POST /addons/<slug>/update` (reload the store
-  first with `POST /store/reload` if the new version is not yet listed).
+  first with `POST /store/reload` if the new version is not yet listed);
+- run a cycle now — `POST /addons/<slug>/stdin` with body `"import"` or
+  `"export"`, or the `hassio.addon_stdin` action (v1.7.4+). Prefer this
+  to restarting the add-on after a merge.
 
 The slug is `<repository hash>_config-sync`; `GET /addons` lists it. The
 add-on itself writes nothing outside `/config`, `/data` and the sensor.
 
 ## Upgrade notes
 
+- **1.7.4** — The add-on accepts `import` / `export` on stdin
+  (`hassio.addon_stdin`). The update rebuilds the container with stdin
+  open; no config changes required.
 - **1.7.3** — Startup warning and persistent notification when scheduled
   backups are encrypted but `pre_sync_backup_password` is empty. No
   config changes required.
