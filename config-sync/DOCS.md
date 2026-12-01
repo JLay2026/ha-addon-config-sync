@@ -240,8 +240,11 @@ directory is ignored, so ignore the directory's contents instead:
 !.storage/scheduler
 ```
 
-Until that rule is in place the add-on logs, once per start, which file
-is held back and the two lines to add. When the export branch is merged,
+Edit `.gitignore` on the sync branch (`branch`, normally `main`): from
+1.7.5 every export copies the sync branch's `.gitignore` onto the export
+branch first, so the export branch never runs on stale rules. Until the
+rule is in place the add-on logs, once per start, which file is held
+back and the two lines to add. When the export branch is merged,
 the import log lists these files as `not imported (export-only)`.
 
 ## Reload strategy
@@ -526,6 +529,9 @@ add-on itself writes nothing outside `/config`, `/data` and the sensor.
 
 ## Upgrade notes
 
+- **1.7.5** — Exports take `.gitignore` from the sync branch. The first
+  export after updating may include a `.gitignore` change on the export
+  branch; it matches the sync branch. No config changes.
 - **1.7.4** — The add-on accepts `import` / `export` on stdin
   (`hassio.addon_stdin`). The update rebuilds the container with stdin
   open. New `export_only_paths` (default empty). No config changes

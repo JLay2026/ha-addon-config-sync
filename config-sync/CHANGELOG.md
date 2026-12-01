@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.7.5
+
+**The export branch now follows the sync branch's `.gitignore`.** The
+export branch is long-lived and only ever receives the add-on's own
+snapshot commits; the sync branch is never merged into it. Its
+`.gitignore` therefore stayed whatever it was when the branch was
+created, and a rule changed on the sync branch never applied to exports.
+Found on the first live 1.7.4 run: the re-include for an
+`export_only_paths` file (`.storage/*` + `!.storage/scheduler`) would
+never have reached the export branch, so the file would have been held
+back for good. The same drift hid an older `custom_components` rule.
+
+- **Fix**: before staging, each export copies `.gitignore` from the sync
+  branch onto the export branch (one file, not a merge, so no
+  conflicts). When the rules changed, that export commit carries the
+  `.gitignore` update, identical to the sync branch. Logged once:
+  `Export: .gitignore updated from <branch>`. No-op when the export
+  branch is the sync branch or the sync branch has no `.gitignore`.
+- **Fix**: the "unknown stdin command" warning showed `''`. It used
+  `tr -cd '[:print:]'`, a class busybox `tr` in the base image lacks, so
+  the whole string was erased. Now a bash pattern; the input is shown
+  (printable characters, 40 max) as intended.
+
 ## 1.7.4
 
 **Run a cycle on demand instead of restarting the add-on.** Imports ran

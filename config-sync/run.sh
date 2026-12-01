@@ -3,7 +3,7 @@
 # Source the bashio library (HA add-on option parsing + logging)
 source /usr/lib/bashio/bashio.sh
 # ---------------------------------------------------------------
-# Config Sync (GitOps) — HA Supervisor Add-on  v1.7.4
+# Config Sync (GitOps) — HA Supervisor Add-on  v1.7.5
 #
 # Bidirectional sync:
 #   IMPORT — pull config from GitHub → backup HA → validate → reload → verify
@@ -1704,6 +1704,41 @@ warn_ignored_export_only_paths() {
 # Switch back to the sync branch after an export operation, logging a
 # WARNING (not silent fallthrough) on failure. Used by do_export() in
 # multiple early-exit paths.
+# Make the export branch use the sync branch's .gitignore (v1.7.5).
+#
+# The export branch is long-lived: it is created once and only ever
+# receives the add-on's own snapshot commits; the sync branch is never
+# merged back into it. So a .gitignore change on the sync branch (the
+# one the repo owner edits and reviews) never reached the branch export
+# commits to, and `git add -A` there kept applying stale rules. For
+# export_only_paths that meant a file re-included on the sync branch
+# stayed held back for good.
+#
+# Copying the one file (not merging the branch) keeps exports
+# conflict-free and leaves every other file to the normal export diff.
+# The copy is staged with the snapshot, so the export commit carries
+# the .gitignore update when the rules changed — identical to the sync
+# branch, so merging the export back is a no-op for it. No-op when the
+# export branch is the sync branch, or the sync branch has no
+# .gitignore.
+sync_gitignore_from_sync_branch() {
+    if [ "${EXPORT_BRANCH}" = "${BRANCH}" ]; then
+        return 0
+    fi
+    if ! git cat-file -e "${BRANCH}:.gitignore" 2>/dev/null; then
+        return 0
+    fi
+    if git diff --quiet "${BRANCH}" -- .gitignore 2>/dev/null; then
+        return 0
+    fi
+    local co_err
+    if ! co_err=$(git checkout "${BRANCH}" -- .gitignore 2>&1); then
+        bashio::log.warning "Export: could not take .gitignore from ${BRANCH}: $(sanitize_output "${co_err}") — exporting with ${EXPORT_BRANCH}'s rules"
+        return 0
+    fi
+    bashio::log.info "Export: .gitignore updated from ${BRANCH} (the export branch had drifted)"
+}
+
 checkout_back_to_sync_branch() {
     if [ "${EXPORT_BRANCH}" = "${BRANCH}" ]; then
         return 0  # already on the sync branch, no switch needed
@@ -1772,6 +1807,7 @@ do_export() {
     # authoritative check (it sees the git index, which is what we'd
     # be committing). The return code semantics are still preserved
     # by the Sprint 2 race fix for future callers.
+    sync_gitignore_from_sync_branch
     stage_config_to_repo || true
     warn_ignored_export_only_paths
 
@@ -2311,7 +2347,11 @@ wait_for_next_cycle() {
                     fi
                     ;;
                 *)
-                    shown=$(printf '%s' "${line}" | tr -cd '[:print:]' | head -c 40)
+                    # Bash pattern, not `tr -cd '[:print:]'`: busybox tr
+                    # (the add-on's base image) lacks that class and
+                    # erased the whole string (v1.7.5).
+                    shown="${line//[^[:print:]]/}"
+                    shown="${shown:0:40}"
                     bashio::log.warning "On-demand: unknown stdin command '${shown}' — accepted: import, export"
                     ;;
             esac
