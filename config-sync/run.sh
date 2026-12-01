@@ -176,7 +176,7 @@ done
 
 # Files exported to the repo but NEVER imported (v1.7.4). For state HA
 # keeps outside YAML that is worth a history — the motivating case is
-# `.storage/scheduler` (every Scheduler-component schedule), which a
+# `.storage/scheduler.storage` (every Scheduler-component schedule), which a
 # two-way sync_paths entry would overwrite on import while HA holds it
 # open. Exact files only: no directories, no globs. Validated at
 # startup by validate_export_only_paths(); entries that name a

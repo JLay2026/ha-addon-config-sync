@@ -85,7 +85,7 @@ options:
   # `esphome/` without ever committing `esphome/secrets.yaml`.
   exclude_paths: []
   # v1.7.4: individual files exported to the export branch but NEVER
-  # imported (e.g. .storage/scheduler). Exact files only; credential
+  # imported (e.g. .storage/scheduler.storage). Exact files only; credential
   # stores and sync_paths overlaps are rejected at startup. Respects the
   # repo's .gitignore — see DOCS.md "export_only_paths".
   export_only_paths: []
