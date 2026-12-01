@@ -9,7 +9,7 @@ Optionally it exports UI-made changes back to the repository.
 No SSH, no Samba, no long-lived HA tokens: the add-on talks to Home
 Assistant only through the Supervisor API, and to GitHub only over HTTPS.
 
-- **Current version:** 1.7.4 — see [CHANGELOG](config-sync/CHANGELOG.md)
+- **Current version:** 1.7.5 — see [CHANGELOG](config-sync/CHANGELOG.md)
 - **Platforms:** `amd64`, `aarch64` (Home Assistant OS or Supervised)
 - **Full documentation:** [config-sync/DOCS.md](config-sync/DOCS.md)
 
