@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.7.7
+
+**Snapshot exports: the export branch is rebuilt from the sync branch on
+every export.** Applies when `export_branch` differs from `branch` (the
+recommended setup); same-branch exports are unchanged.
+
+Before, the export branch was long-lived. It only ever received the
+add-on's own snapshot commits, never the sync branch, and export never
+propagates deletions — so it kept every file the sync branch had since
+retired, and its merge base drifted back to the day it was created. In
+the field (2026-12-01) it had gone unmerged for two months: 89 commits,
+56 files, merge conflicts, and eight deliberately retired packages and
+dashboards that a merge would have brought back and the next import
+would have loaded into HA.
+
+- **Change**: each export fetches `origin/<branch>` and the export
+  branch, resets the local export branch to `origin/<branch>`, copies
+  `/config`'s files in and makes one commit. The export branch is always
+  "the sync branch plus how the box differs", so its pull request is
+  always clean.
+- Pushed with `--force-with-lease` against the tip fetched at the start
+  of the export: a commit pushed by someone else in the meantime is never
+  overwritten (that export fails and logs; the next one rebuilds).
+- Pushed only when the rebuilt content differs from the remote export
+  branch — no hourly churn when nothing changed.
+- When the box matches the sync branch again (export merged, UI edit
+  reverted), the export branch is reset to the sync branch
+  (`box matches <branch> — resetting <export_branch> to it`).
+- A failed fetch of the sync branch fails that export cleanly (logged,
+  nothing pushed); the add-on returns to the sync branch.
+- **Removed**: `sync_gitignore_from_sync_branch` (1.7.5/1.7.6) — the
+  snapshot starts from the sync branch, so its `.gitignore` always
+  applies.
+- **Trade-off**: history between merges is not kept; the export branch
+  holds one snapshot. History reaches the sync branch when the export
+  pull request is merged.
+- Upgrade: the first export replaces the old export branch. Do not merge
+  an old export branch first.
+
 ## 1.7.6
 
 Polish from the first live runs of `export_only_paths`.

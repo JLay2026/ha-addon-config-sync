@@ -3,7 +3,7 @@
 # Source the bashio library (HA add-on option parsing + logging)
 source /usr/lib/bashio/bashio.sh
 # ---------------------------------------------------------------
-# Config Sync (GitOps) — HA Supervisor Add-on  v1.7.6
+# Config Sync (GitOps) — HA Supervisor Add-on  v1.7.7
 #
 # Bidirectional sync:
 #   IMPORT — pull config from GitHub → backup HA → validate → reload → verify
@@ -1717,54 +1717,9 @@ warn_ignored_export_only_paths() {
 # Switch back to the sync branch after an export operation, logging a
 # WARNING (not silent fallthrough) on failure. Used by do_export() in
 # multiple early-exit paths.
-# Make the export branch use the sync branch's .gitignore (v1.7.5).
-#
-# The export branch is long-lived: it is created once and only ever
-# receives the add-on's own snapshot commits; the sync branch is never
-# merged back into it. So a .gitignore change on the sync branch (the
-# one the repo owner edits and reviews) never reached the branch export
-# commits to, and `git add -A` there kept applying stale rules. For
-# export_only_paths that meant a file re-included on the sync branch
-# stayed held back for good.
-#
-# Copying the one file (not merging the branch) keeps exports
-# conflict-free and leaves every other file to the normal export diff.
-# The copy is staged with the snapshot, so the export commit carries
-# the .gitignore update when the rules changed — identical to the sync
-# branch, so merging the export back is a no-op for it. No-op when the
-# export branch is the sync branch, or the sync branch has no
-# .gitignore.
-sync_gitignore_from_sync_branch() {
-    if [ "${EXPORT_BRANCH}" = "${BRANCH}" ]; then
-        return 0
-    fi
-    # v1.7.6: take it from the freshly fetched remote sync branch, not the
-    # local one. The startup export runs before the first import, so the
-    # local sync branch can be a merge behind — a just-merged .gitignore
-    # change was then missed and the "excluded by .gitignore" warning
-    # fired for a rule that was already on the remote. .gitignore is
-    # never deployed to HA, so the newest copy is always safe to use.
-    # Best effort: on a failed fetch, the last fetched or local copy.
-    local src="origin/${BRANCH}" fetch_err
-    if ! fetch_err=$(git fetch origin "${BRANCH}" 2>&1); then
-        bashio::log.debug "Export: fetch of ${BRANCH} for .gitignore failed: $(sanitize_output "${fetch_err}")"
-    fi
-    if ! git rev-parse --verify --quiet "${src}" >/dev/null; then
-        src="${BRANCH}"
-    fi
-    if ! git cat-file -e "${src}:.gitignore" 2>/dev/null; then
-        return 0
-    fi
-    if git diff --quiet "${src}" -- .gitignore 2>/dev/null; then
-        return 0
-    fi
-    local co_err
-    if ! co_err=$(git checkout "${src}" -- .gitignore 2>&1); then
-        bashio::log.warning "Export: could not take .gitignore from ${src}: $(sanitize_output "${co_err}") — exporting with ${EXPORT_BRANCH}'s rules"
-        return 0
-    fi
-    bashio::log.info "Export: .gitignore updated from ${src} (the export branch had drifted)"
-}
+# v1.7.7: sync_gitignore_from_sync_branch (1.7.5/1.7.6) removed — the
+# snapshot export starts from origin/<branch>, so the export branch
+# always carries the sync branch's .gitignore.
 
 checkout_back_to_sync_branch() {
     if [ "${EXPORT_BRANCH}" = "${BRANCH}" ]; then
@@ -1781,92 +1736,119 @@ checkout_back_to_sync_branch() {
 
 # Run one export cycle: compare /config to repo, commit + push if different.
 do_export() {
-    local label="$1"  # "initial" or "auto"
+    local label="$1"  # "initial", "auto" or "manual"
 
     cd "${REPO_DIR}"
 
     # v1.6.5: the former "skip export if the last action was an import"
-    # guard is gone. It compared a marker SHA written by do_import() to
-    # HEAD — but do_import() wrote HEAD into the marker, and nothing
-    # except an export commit ever moved HEAD, so after the FIRST import
-    # the guard fired on every cycle and export was permanently dead
-    # (logged only at DEBUG, hence invisible). Field incident: export
-    # silently stopped 2026-07-14, discovered 2026-10-03.
-    #
-    # The guard was also redundant: an import copies repo → /config, so
-    # `git diff --cached --quiet` below sees no delta and the cycle is a
-    # no-op anyway. That diff check is the sole authority now.
+    # guard is gone (it made export permanently dead after the first
+    # import; field incident 2026-07-14 → 10-03). The staged diff is the
+    # sole authority on whether there is anything to export.
 
-    # Ensure we're on the export branch
-    local current_branch
-    current_branch=$(git rev-parse --abbrev-ref HEAD)
-    if [ "${current_branch}" != "${EXPORT_BRANCH}" ]; then
-        # Fetch the export branch if it exists remotely. Failure here is
-        # expected when the branch doesn't exist yet (first export); the
-        # checkout fallback handles creation. We log DEBUG instead of
-        # silent-fall-through so a genuine fetch failure isn't masked.
+    # v1.7.7: two modes.
+    #
+    #   snapshot (export_branch != branch, the recommended setup)
+    #     The export branch is rebuilt from origin/<branch> on every
+    #     export: reset to the sync branch, copy /config's tracked files
+    #     in, one commit. It therefore always shows exactly how the box
+    #     differs from the sync branch — a PR from it is always clean.
+    #     Before 1.7.7 the export branch was long-lived: it never took in
+    #     the sync branch and export never propagates deletions, so it
+    #     kept every retired file and drifted until merging it back would
+    #     have resurrected them (field: 8 retired files, 89 commits, merge
+    #     conflicts on 2026-12-01). Pushed with --force-with-lease against
+    #     the tip fetched at the start of this export, and only when the
+    #     result differs from what is already there (no hourly churn).
+    #     Trade-off: history between merges is not kept — the export
+    #     branch holds one snapshot; history lands on the sync branch
+    #     when the export PR is merged.
+    #
+    #   same-branch (export_branch == branch)
+    #     Unchanged: commit on the sync branch and push normally.
+    local snapshot_mode="false"
+    if [ "${EXPORT_BRANCH}" != "${BRANCH}" ]; then
+        snapshot_mode="true"
+    fi
+
+    local remote_export_sha=""
+    if [ "${snapshot_mode}" = "true" ]; then
         local fetch_err
-        if ! fetch_err=$(git fetch origin "${EXPORT_BRANCH}" 2>&1); then
-            bashio::log.debug "Export: fetch of ${EXPORT_BRANCH} failed (expected on first export): $(sanitize_output "${fetch_err}")"
+        if ! fetch_err=$(git fetch origin "${BRANCH}" 2>&1); then
+            bashio::log.error "Export (${label}): fetch of ${BRANCH} failed — $(sanitize_output "${fetch_err}") — will retry next cycle"
+            return 1
         fi
-        if git show-ref --verify --quiet "refs/remotes/origin/${EXPORT_BRANCH}"; then
-            local co_err
-            if ! co_err=$(git checkout "${EXPORT_BRANCH}" --quiet 2>&1); then
-                if ! git checkout -b "${EXPORT_BRANCH}" "origin/${EXPORT_BRANCH}" --quiet 2>/dev/null; then
-                    bashio::log.error "Export: failed to switch to ${EXPORT_BRANCH}: $(sanitize_output "${co_err}")"
-                    return 1
-                fi
-            fi
-        else
-            if ! git checkout -b "${EXPORT_BRANCH}" --quiet 2>/dev/null; then
-                local co_err
-                if ! co_err=$(git checkout "${EXPORT_BRANCH}" --quiet 2>&1); then
-                    bashio::log.error "Export: failed to switch to or create ${EXPORT_BRANCH}: $(sanitize_output "${co_err}")"
-                    return 1
-                fi
-            fi
+        # The export branch may not exist yet (first export) — DEBUG only.
+        if ! fetch_err=$(git fetch origin "${EXPORT_BRANCH}" 2>&1); then
+            bashio::log.debug "Export: fetch of ${EXPORT_BRANCH} failed (expected before the first export): $(sanitize_output "${fetch_err}")"
+        fi
+        remote_export_sha=$(git rev-parse --verify --quiet "refs/remotes/origin/${EXPORT_BRANCH}" 2>/dev/null || true)
+        local co_err
+        if ! co_err=$(git checkout --force -B "${EXPORT_BRANCH}" "origin/${BRANCH}" --quiet 2>&1); then
+            bashio::log.error "Export (${label}): could not rebuild ${EXPORT_BRANCH} from origin/${BRANCH}: $(sanitize_output "${co_err}")"
+            checkout_back_to_sync_branch || true
+            return 1
         fi
     fi
 
-    # Stage /config files into the repo. stage_config_to_repo returns
-    # 1 if any file changed, 0 otherwise — but we don't act on the
-    # return here because `git diff --cached --quiet` below is the
-    # authoritative check (it sees the git index, which is what we'd
-    # be committing). The return code semantics are still preserved
-    # by the Sprint 2 race fix for future callers.
-    sync_gitignore_from_sync_branch
+    # Stage /config files into the repo. stage_config_to_repo's return
+    # code is informational; the staged diff below is authoritative.
     stage_config_to_repo || true
     warn_ignored_export_only_paths
 
-    # Check for actual changes
     git add -A
+    local has_changes="true"
     if git diff --cached --quiet; then
-        # INFO (was DEBUG pre-1.6.5) so operators can see the export
-        # cycle actually ran — at most one line per export_interval.
+        has_changes="false"
+    fi
+
+    if [ "${snapshot_mode}" != "true" ] && [ "${has_changes}" = "false" ]; then
         bashio::log.info "Export (${label}): no changes to export"
         checkout_back_to_sync_branch || true
         return 0
     fi
 
+    local files_changed="" files_count=0 files_csv=""
+    if [ "${has_changes}" = "true" ]; then
+        files_changed=$(git diff --cached --name-only | tr '\n' ' ' | sed 's/ $//')
+        files_count=$(git diff --cached --name-only | wc -l | tr -d ' ')
+        files_csv=$(git diff --cached --name-only | tr '\n' ',' | sed 's/,$//')
+        local ts
+        ts=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+        git commit -m "${EXPORT_MSG} (${ts})" -m "Files: ${files_changed}" --quiet
+    fi
+
+    # Snapshot mode: nothing to push when the rebuilt branch has the same
+    # content as the remote export branch. When the box matches the sync
+    # branch (no changes) and there is no remote export branch yet, there
+    # is nothing to publish either.
+    if [ "${snapshot_mode}" = "true" ]; then
+        if [ -n "${remote_export_sha}" ] && \
+           [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "${remote_export_sha}^{tree}")" ]; then
+            bashio::log.info "Export (${label}): no changes to export"
+            checkout_back_to_sync_branch || true
+            return 0
+        fi
+        if [ "${has_changes}" = "false" ] && [ -z "${remote_export_sha}" ]; then
+            bashio::log.info "Export (${label}): no changes to export"
+            checkout_back_to_sync_branch || true
+            return 0
+        fi
+    fi
+
     # Real changes to push — open per-export structured log (v1.5.3).
-    # No log file for no-op cycles, matching the import-side discipline.
     export_log_open "${label}"
-
-    # Commit with timestamp
-    local ts
-    ts=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-    local files_changed files_count files_csv
-    files_changed=$(git diff --cached --name-only | tr '\n' ' ' | sed 's/ $//')
-    files_count=$(git diff --cached --name-only | wc -l | tr -d ' ')
-    files_csv=$(git diff --cached --name-only | tr '\n' ',' | sed 's/,$//')
-    export_log INFO "event=files_staged count=${files_count} paths=${files_csv}"
-
-    git commit -m "${EXPORT_MSG} (${ts})" -m "Files: ${files_changed}" --quiet
     local commit_sha
     commit_sha=$(git rev-parse HEAD)
-    export_log INFO "event=commit sha=${commit_sha:0:8} files=${files_count}"
-
-    bashio::log.info "Export (${label}): committed ${files_changed}"
+    if [ "${has_changes}" = "true" ]; then
+        export_log INFO "event=files_staged count=${files_count} paths=${files_csv}"
+        export_log INFO "event=commit sha=${commit_sha:0:8} files=${files_count}"
+        bashio::log.info "Export (${label}): committed ${files_changed}"
+    else
+        # The box matches the sync branch; the remote export branch still
+        # holds a snapshot that has since been merged (or superseded).
+        export_log INFO "event=reset_to_sync_branch sha=${commit_sha:0:8}"
+        bashio::log.info "Export (${label}): box matches ${BRANCH} — resetting ${EXPORT_BRANCH} to it"
+    fi
 
     # Push
     if [ -z "${PAT}" ]; then
@@ -1878,15 +1860,19 @@ do_export() {
     fi
 
     local push_output
-    if push_output=$(git push origin "${EXPORT_BRANCH}" 2>&1); then
+    local -a push_args=(origin "${EXPORT_BRANCH}")
+    if [ "${snapshot_mode}" = "true" ]; then
+        # Overwrite only the tip fetched at the start of this export;
+        # an empty expected value means "must not exist yet".
+        push_args=("--force-with-lease=refs/heads/${EXPORT_BRANCH}:${remote_export_sha}" origin "HEAD:refs/heads/${EXPORT_BRANCH}")
+    fi
+    if push_output=$(git push "${push_args[@]}" 2>&1); then
         bashio::log.info "Export (${label}): pushed to origin/${EXPORT_BRANCH}"
         date -u '+%s' > "${LAST_EXPORT_TS}"
         export_log INFO "event=push branch=${EXPORT_BRANCH} result=success"
         export_log_close success
     else
         bashio::log.error "Export (${label}): push failed — $(sanitize_output "${push_output}")"
-        # Truncate push error to keep the log line bounded; sanitize_output
-        # strips the PAT from credential URLs.
         local push_err_short
         push_err_short=$(sanitize_output "${push_output}" | tr '\n' ' ' | head -c 200)
         export_log ERROR "event=push branch=${EXPORT_BRANCH} result=failed error=\"${push_err_short}\""
