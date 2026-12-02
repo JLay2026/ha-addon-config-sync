@@ -62,9 +62,9 @@ Outbound calls are bounded: git transfers abort if they fall below
 
 With `export_enabled: true` the add-on runs an export on startup and then
 every `export_interval` seconds (rounded to a whole number of import
-cycles). Each export checks out `export_branch`, copies the allowlisted
-files from `/config` into the working tree, and commits and pushes only
-if `git diff --cached` shows a change. Commits are authored
+cycles). Each export copies the allowlisted files from `/config` into
+the working tree and commits and pushes only if there is a change (see
+the two modes below). Commits are authored
 `HA Config Sync <config-sync@homeassistant.local>` with the message
 `<export_commit_message> (<timestamp>)` and the file list in the body.
 
@@ -77,6 +77,38 @@ When `export_branch` differs from `branch`, exports never land on the
 import branch by themselves — review them as a pull request. This is the
 recommended bidirectional setup: the live `/config` is captured, but the
 import branch only moves through review.
+
+**Snapshot exports (1.7.7+, `export_branch` ≠ `branch`).** The export
+branch is rebuilt from the freshly fetched `origin/<branch>` on every
+export: the add-on resets it to the sync branch, copies `/config`'s files
+in, and makes one commit. The export branch therefore always holds
+exactly how the box differs from the sync branch, and a pull request from
+it is always clean — no retired files, no conflicts, current `.gitignore`.
+
+- It is pushed with `--force-with-lease` against the tip fetched at the
+  start of that export, so a commit someone else pushed in the meantime
+  is never silently overwritten (that export fails; the next one
+  rebuilds).
+- It is pushed only when the result differs from what is already on the
+  export branch, so an unchanged box produces no hourly commits.
+- When the box matches the sync branch again (the export was merged, or
+  a UI edit was reverted), the export branch is reset to the sync branch.
+- The export branch belongs to the add-on. Do not commit to it by hand;
+  the next export replaces it.
+- **History between merges is not kept.** The export branch holds one
+  snapshot; changes reach the sync branch's history when you merge the
+  export pull request. Merge it regularly (it is always a small, clean
+  diff) if you want a fine-grained history of, for example,
+  `.storage/scheduler.storage`.
+
+Before 1.7.7 the export branch was long-lived: it never took in the sync
+branch, and export never propagates deletions, so it kept every file the
+sync branch had since retired. Merging it back would have resurrected
+them. If you have an old export branch, do not merge it; the first 1.7.7
+export replaces it with a clean snapshot.
+
+With `export_branch` equal to `branch` (or unset) exports commit straight
+onto the sync branch and push normally, as before.
 
 ### On-demand cycles (stdin)
 
@@ -242,12 +274,10 @@ directory is ignored, so ignore the directory's contents instead:
 !.storage/scheduler.storage
 ```
 
-Edit `.gitignore` on the sync branch (`branch`, normally `main`): from
-1.7.5 every export copies the sync branch's `.gitignore` onto the export
-branch first, so the export branch never runs on stale rules. From 1.7.6
-the copy is taken from the freshly fetched remote branch, so a rule
-merged a moment ago applies even to the export that runs at startup,
-before the first import. Until the
+Edit `.gitignore` on the sync branch (`branch`, normally `main`). From
+1.7.7 every snapshot export starts from the freshly fetched
+`origin/<branch>`, so a rule merged a moment ago applies even to the
+export that runs at startup, before the first import. Until the
 rule is in place the add-on logs, once per start, which file is held
 back and the two lines to add. When the export branch is merged,
 the import log lists these files as `not imported (export-only)`.
@@ -504,6 +534,7 @@ a backup.
 | *Config Sync: HA restart needed* | Notification | A lovelace change landed but HA refused to restart three times. Restart HA manually. |
 | Dashboard/theme change synced but not visible | — | Hard-refresh the browser; for a new dashboard under `lovelace.dashboards` make sure `restart_on_lovelace_change` is on or restart HA. |
 | Export: *no github_pat configured — cannot push* | Log | Add a PAT with Contents: read and write. The commit exists locally and is pushed on the next export. |
+| `Export (…): push failed — … stale info` or `cannot lock ref … expected …` | Add-on log | Something else pushed to `export_branch` during that export, and the lease refused to overwrite it (1.7.7+). The next export rebuilds the branch from the sync branch. Do not commit to the export branch by hand. |
 | Export commits things you did not change | `git diff` on the export branch | `/config` and the repository disagree — usually a file edited in the UI or a formatting difference. The export is telling you the truth; reconcile it in the repository. |
 | `export_only_paths: '…' rejected — …` | Add-on log at startup | The entry is a directory, glob, credential store or `sync_paths` overlap. Fix the entry; the others still work. |
 | `Export: '…' is in export_only_paths but does not exist in /config` | Add-on log, once per start | The file does not exist under that name (before 1.7.6 it was skipped silently). List `.storage/` and use the exact name (integration stores often end in `.storage`, e.g. `scheduler.storage`). |
@@ -535,6 +566,13 @@ add-on itself writes nothing outside `/config`, `/data` and the sensor.
 
 ## Upgrade notes
 
+- **1.7.7** — With `export_branch` ≠ `branch`, exports are snapshots
+  rebuilt from the sync branch and force-pushed with lease (see
+  [Export](#export-ha--github)). The first export after updating
+  replaces the old long-lived export branch with a clean snapshot. Do not
+  merge an old export branch first: it can resurrect retired files. Your
+  token needs no new scope; the export branch must not be protected
+  against force-pushes. No config changes.
 - **1.7.6** — Warnings only and a log-format fix; no config changes.
 - **1.7.5** — Exports take `.gitignore` from the sync branch. The first
   export after updating may include a `.gitignore` change on the export
