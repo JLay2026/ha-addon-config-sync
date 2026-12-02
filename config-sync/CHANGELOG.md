@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.7.6
+
+Polish from the first live runs of `export_only_paths`.
+
+- **Warn when an export-only file does not exist.** A listed file missing
+  from `/config` was skipped silently, so a wrong name looked exactly like
+  "no changes" (seen live: `.storage/scheduler` for the Scheduler store
+  `.storage/scheduler.storage`). Now a WARNING names the file, once per
+  add-on start.
+- **No false "excluded by .gitignore" warning at startup.** The startup
+  export runs before the first import, so the local sync branch can be a
+  merge behind; a `.gitignore` re-include that had just been merged was
+  missed, the file was held back and the warning told the operator to add
+  rules already on the remote. The export now fetches the sync branch and
+  takes `.gitignore` from `origin/<branch>` (falling back to the local
+  branch if the fetch fails). `.gitignore` is never deployed to HA, so
+  the newest copy is always safe. Export-before-import order at startup
+  is unchanged (it captures HA-side edits before an import can touch
+  them).
+- **Trailing space** removed from the `Export (…): committed …` log line
+  and the export commit's `Files:` body.
+
 ## 1.7.5
 
 **The export branch now follows the sync branch's `.gitignore`.** The
