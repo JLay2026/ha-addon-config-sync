@@ -566,6 +566,10 @@ add-on itself writes nothing outside `/config`, `/data` and the sensor.
 
 ## Upgrade notes
 
+- **1.7.8** — Fixes 1.7.7 on the add-on's `--single-branch` clone (the
+  export branch was not seen, so it was not reset and pushes with changes
+  would have failed). No config changes; the first export after updating
+  replaces the old export branch.
 - **1.7.7** — With `export_branch` ≠ `branch`, exports are snapshots
   rebuilt from the sync branch and force-pushed with lease (see
   [Export](#export-ha--github)). The first export after updating
