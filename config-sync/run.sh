@@ -3,7 +3,7 @@
 # Source the bashio library (HA add-on option parsing + logging)
 source /usr/lib/bashio/bashio.sh
 # ---------------------------------------------------------------
-# Config Sync (GitOps) — HA Supervisor Add-on  v1.7.7
+# Config Sync (GitOps) — HA Supervisor Add-on  v1.7.8
 #
 # Bidirectional sync:
 #   IMPORT — pull config from GitHub → backup HA → validate → reload → verify
@@ -1772,16 +1772,27 @@ do_export() {
 
     local remote_export_sha=""
     if [ "${snapshot_mode}" = "true" ]; then
+        # v1.7.8: explicit refspecs. The repo is cloned --single-branch,
+        # so `git fetch origin <export_branch>` only wrote FETCH_HEAD and
+        # never refs/remotes/origin/<export_branch>; 1.7.7 then saw no (or
+        # a stale) remote export branch, skipped the reset and would have
+        # failed every lease-protected push.
         local fetch_err
-        if ! fetch_err=$(git fetch origin "${BRANCH}" 2>&1); then
+        if ! fetch_err=$(git fetch origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>&1); then
             bashio::log.error "Export (${label}): fetch of ${BRANCH} failed — $(sanitize_output "${fetch_err}") — will retry next cycle"
             return 1
         fi
-        # The export branch may not exist yet (first export) — DEBUG only.
-        if ! fetch_err=$(git fetch origin "${EXPORT_BRANCH}" 2>&1); then
+        # The export branch may not exist yet (first export). On any fetch
+        # failure drop the tracking ref so a stale value cannot be used;
+        # the lease then expects "absent", and if the branch does exist the
+        # push is refused rather than overwriting it.
+        if fetch_err=$(git fetch origin "+refs/heads/${EXPORT_BRANCH}:refs/remotes/origin/${EXPORT_BRANCH}" 2>&1); then
+            remote_export_sha=$(git rev-parse --verify --quiet "refs/remotes/origin/${EXPORT_BRANCH}" 2>/dev/null || true)
+        else
             bashio::log.debug "Export: fetch of ${EXPORT_BRANCH} failed (expected before the first export): $(sanitize_output "${fetch_err}")"
+            git update-ref -d "refs/remotes/origin/${EXPORT_BRANCH}" 2>/dev/null || true
+            remote_export_sha=""
         fi
-        remote_export_sha=$(git rev-parse --verify --quiet "refs/remotes/origin/${EXPORT_BRANCH}" 2>/dev/null || true)
         local co_err
         if ! co_err=$(git checkout --force -B "${EXPORT_BRANCH}" "origin/${BRANCH}" --quiet 2>&1); then
             bashio::log.error "Export (${label}): could not rebuild ${EXPORT_BRANCH} from origin/${BRANCH}: $(sanitize_output "${co_err}")"

@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.7.8
+
+**Fix: 1.7.7 snapshot exports could not see the export branch.** The
+add-on clones `--branch <branch> --single-branch`, so the clone's fetch
+refspec covers the sync branch only. `git fetch origin <export_branch>`
+then wrote FETCH_HEAD and never `refs/remotes/origin/<export_branch>`,
+so 1.7.7 saw no export branch (or a stale tracking ref):
+
+- the old long-lived export branch was not reset — seen live: the first
+  1.7.7 export logged "no changes to export" and left it in place;
+- the first export with real changes would have been refused by the
+  lease ("must not exist" / stale tip), and every later one too.
+
+Now both fetches use explicit refspecs
+(`+refs/heads/<x>:refs/remotes/origin/<x>`), so the tracking refs are
+written whatever the clone's configuration. If the export-branch fetch
+fails (first export, or network), the tracking ref is deleted so a stale
+value can never be used; the lease then expects "absent" and refuses to
+overwrite a branch that does exist.
+
+Tests now use a `--single-branch` clone, like the add-on. Against the
+1.7.7 code the "old export branch + box == sync branch" case reproduces
+the live log line; with 1.7.8 it resets the branch.
+
 ## 1.7.7
 
 **Snapshot exports: the export branch is rebuilt from the sync branch on
